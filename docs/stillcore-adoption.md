@@ -115,12 +115,9 @@ here rather than left implied.
 
 ## Photos
 
-Unchanged by this task. Item photos stay on the device
-(`~/Documents/possessions/<possession-id>/`) and the row carries their paths in
-`metadata.imageUrl`. The shared iCloud container and the manifest
-([tasks 010–011](../../.opencode/plan/)) are where bytes start crossing devices;
-until then a path written on the phone will not resolve on the Mac. The Mac
-already ignores a path whose file is missing rather than showing a broken image.
+The iPhone app uploads item photos to Hominem and shows them on every iPhone
+(see [`client-outbox.md`](client-outbox.md#photos)). The Mac app does not show or
+upload photos yet.
 
 ## What to watch
 

@@ -139,7 +139,9 @@ describe('screens', () => {
 
   it('renders the sheet and both sign-in steps', () => {
     expect(textOf(<Sheet title="More" onClose={() => undefined}><></></Sheet>)).toContain('More');
-    expect(textOf(<SignIn account={account({})} />)).toContain('Send a code');
+    expect(textOf(<SignIn account={account({ email: null })} />)).toContain('Sign in with your email');
+    const send = render(<SignIn account={account({})} />).root.findAll((n) => n.props.accessibilityLabel === 'Send a code');
+    expect(send.length).toBeGreaterThan(0);
     const code = textOf(<SignIn account={account({ step: 'codeSent', pendingEmail: 'cj@ponti.io', problem: 'That code didn’t work.', problemCalm: false })} />);
     expect(code).toContain('cj@ponti.io');
     expect(code).toContain('That code');

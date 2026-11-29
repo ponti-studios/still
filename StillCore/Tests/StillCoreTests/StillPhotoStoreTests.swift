@@ -65,4 +65,18 @@ import Testing
     store.deletePhoto(at: stored)
     store.deletePhoto(at: URL(string: "https://cdn/x.jpg")!)
   }
+
+  @Test func aPathFromBeforeTheAppMovedStillResolves() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let now = root.appendingPathComponent("new/Still/Photos", isDirectory: true)
+    try FileManager.default.createDirectory(at: now, withIntermediateDirectories: true)
+    try Data([1]).write(to: now.appendingPathComponent("a.jpg"))
+    let before = root.appendingPathComponent("old/Still/Photos/a.jpg")
+
+    #expect(
+      LocalPhotoStore.find(before.absoluteString, in: now)?.lastPathComponent == "a.jpg")
+    #expect(LocalPhotoStore.find(before.path, in: now) != nil)
+    #expect(LocalPhotoStore.find(root.appendingPathComponent("elsewhere/a.jpg").path, in: now) == nil)
+  }
 }

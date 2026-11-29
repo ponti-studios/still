@@ -27,8 +27,8 @@ public enum CutoutError: Error, LocalizedError {
 /// PNG. No server, no network — like the rest of the photo path.
 public enum BackgroundCutout {
   /// Isolates the subject of the image at `sourceURL` and writes it as a PNG
-  /// beside the original, then removes the original. Returns the cutout URL.
-  /// A photo with no clear subject keeps its original and throws.
+  /// beside the original. The original stays, because the person may still back out of the
+  /// edit. Returns the cutout URL; a photo with no clear subject throws.
   @discardableResult
   public static func isolateSubject(of sourceURL: URL) throws -> URL {
     guard let image = CIImage(contentsOf: sourceURL, options: [.applyOrientationProperty: true])
@@ -67,7 +67,6 @@ public enum BackgroundCutout {
     CGImageDestinationAddImage(writer, rendered, nil)
     guard CGImageDestinationFinalize(writer) else { throw CutoutError.encodingFailed }
 
-    try? FileManager.default.removeItem(at: sourceURL)
     return destination
   }
 }
