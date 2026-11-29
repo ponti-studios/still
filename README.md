@@ -29,6 +29,7 @@ npm test               # jest
 ```
 
 To point a Debug build at a local API: launch with `-StillAPIBase http://localhost:4040`.
+To run a build against production safely, follow [docs/local-prod-build.md](docs/local-prod-build.md).
 
 ## Ship
 
