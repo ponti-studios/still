@@ -86,9 +86,11 @@ public final class StillAccount: ObservableObject {
         $0.busy = false
       }
     } catch {
+      // The only thing to refuse here is the address, so say that, not the write wording.
+      let problem = Self.problem(error)
       update {
         $0.busy = false
-        $0.problem = Self.problem(error)
+        $0.problem = problem == .rejected ? .badEmail : problem
       }
     }
   }

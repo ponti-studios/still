@@ -70,12 +70,14 @@ export function toPossessionPayload(patch: Partial<ItemInput>, existingMetadata:
   const metadata: Record<string, unknown> = { ...existingMetadata };
   let touchesMetadata = false;
   if (patch.vendor !== undefined) {
+    // An empty string clears it.
     metadata.vendor = patch.vendor;
     touchesMetadata = true;
   }
-  // Present-with-value sets the photo, present-but-undefined removes it.
-  if ('imageUrl' in patch) {
-    metadata.imageUrl = patch.imageUrl ?? null;
+  // A photo travels as its own photo op, so the possession never carries one. Only a
+  // removal (present-but-undefined) writes to metadata, clearing what older builds put there.
+  if ('imageUrl' in patch && !patch.imageUrl) {
+    metadata.imageUrl = null;
     touchesMetadata = true;
   }
   if (touchesMetadata) payload.metadata = metadata;

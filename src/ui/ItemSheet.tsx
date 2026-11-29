@@ -111,21 +111,29 @@ export function ItemSheet({ item, defaults, containers, collections, categories,
     }
   };
 
+  // The cutout works on the file itself, so a photo that only lives on the server has none.
+  const onDevice = Boolean(photo?.startsWith('file://'));
+
   const photoMenu = () => {
-    const options = photo
-      ? ['Take a photo', 'Choose from the library', 'Remove background', 'Remove the photo', 'Cancel']
-      : ['Take a photo', 'Choose from the library', 'Cancel'];
+    const options = [
+      'Take a photo',
+      'Choose from the library',
+      ...(onDevice ? ['Remove background'] : []),
+      ...(photo ? ['Remove the photo'] : []),
+      'Cancel',
+    ];
     ActionSheetIOS.showActionSheetWithOptions(
       {
         options,
         cancelButtonIndex: options.length - 1,
-        destructiveButtonIndex: photo ? 3 : undefined,
+        destructiveButtonIndex: photo ? options.indexOf('Remove the photo') : undefined,
       },
       (index) => {
-        if (index === 0) void takePhoto(true);
-        else if (index === 1) void takePhoto(false);
-        else if (photo && index === 2) void cutBackground();
-        else if (photo && index === 3) {
+        const choice = index === undefined ? undefined : options[index];
+        if (choice === 'Take a photo') void takePhoto(true);
+        else if (choice === 'Choose from the library') void takePhoto(false);
+        else if (choice === 'Remove background') void cutBackground();
+        else if (choice === 'Remove the photo') {
           setPhoto(null);
           setPhotoGone(false);
         }
@@ -182,14 +190,16 @@ export function ItemSheet({ item, defaults, containers, collections, categories,
                 />
                 <GlassView cornerRadius={radius.full} style={styles.photoTools}>
                   <View style={styles.photoToolsRow}>
-                    <Pressable
-                      onPress={cutBackground}
-                      accessibilityLabel="Remove background"
-                      style={styles.toolPill}
-                    >
-                      <SFSymbol name="wand.and.stars" size={13} color={colors.ink} />
-                      <Text style={[styles.toolText, { color: colors.ink }]}>Cutout</Text>
-                    </Pressable>
+                    {onDevice ? (
+                      <Pressable
+                        onPress={cutBackground}
+                        accessibilityLabel="Remove background"
+                        style={styles.toolPill}
+                      >
+                        <SFSymbol name="wand.and.stars" size={13} color={colors.ink} />
+                        <Text style={[styles.toolText, { color: colors.ink }]}>Cutout</Text>
+                      </Pressable>
+                    ) : null}
                     <Pressable
                       onPress={photoMenu}
                       accessibilityLabel="Retake photo"

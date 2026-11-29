@@ -74,7 +74,8 @@ import Testing
     let cutout = try BackgroundCutout.isolateSubject(of: source)
 
     #expect(cutout.pathExtension == "png")
-    #expect(!FileManager.default.fileExists(atPath: source.path))
+    // The person can still cancel the edit, so the original stays.
+    #expect(FileManager.default.fileExists(atPath: source.path))
     let rgba = try self.rgba(of: cutout)
     let center = pixel(rgba, x: rgba.width / 2, y: rgba.height / 2)
     // The ball stays opaque and red.

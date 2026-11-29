@@ -712,7 +712,7 @@ extension StillLibraryStore {
             row.payload = LibraryOp.merge(current.payload, op.payload)
           }
           Self.apply(op, in: background)
-        case (.delete, .create):
+        case (.delete, .create) where op.entity != .photo:
           // The row never reached the server: drop the op and its cached row.
           Self.deleteRow(background, entity: "CachedOutboxOp", id: current.id)
           Self.removeCached(context: background, for: op)
@@ -766,6 +766,21 @@ extension StillLibraryStore {
     let background = container.newBackgroundContext()
     background.performAndWait {
       Self.deleteRow(background, entity: "CachedOutboxOp", id: id)
+      _ = try? background.save()
+    }
+  }
+
+  /// The on-device photo reached the server as `fileId`. It stays the one on screen for as
+  /// long as the server's photo is still that file.
+  func markPhotoUploaded(possessionId: String, localPath: String, fileId: String) {
+    let background = container.newBackgroundContext()
+    background.performAndWait {
+      Self.editMetadata(background, possessionId: possessionId) { metadata in
+        let uri = Self.fileURI(localPath)
+        guard (metadata["localPhoto"] as? [String: Any])?["uri"] as? String == uri else { return }
+        metadata["localPhoto"] = ["uri": uri, "fileId": fileId]
+        metadata.removeValue(forKey: "serverPhoto")
+      }
       _ = try? background.save()
     }
   }
@@ -829,6 +844,7 @@ extension StillLibraryStore {
       for link in delta.membership {
         Self.ensureLink(background, collectionId: link.collectionId, entityId: link.entityId)
       }
+      Self.prune(background, to: delta.snapshot)
       for tombstone in delta.tombstones {
         switch tombstone.entity {
         case .possession:
@@ -995,6 +1011,28 @@ extension StillLibraryStore {
     for object in (try? context.fetch(request)) ?? [] { object.collectionId = to }
   }
 
+  /// Drops cached rows that a full server list no longer has. Unsent creates go too, and
+  /// `reapplyPendingOps` puts them straight back.
+  static func prune(_ context: NSManagedObjectContext, to snapshot: LibrarySnapshot) {
+    func keepOnly(_ ids: Set<String>?, in entity: String) {
+      guard let ids else { return }
+      let request = NSFetchRequest<NSManagedObject>(entityName: entity)
+      for object in (try? context.fetch(request)) ?? [] {
+        guard let id = object.value(forKey: "id") as? String, !ids.contains(id) else { continue }
+        context.delete(object)
+      }
+    }
+    keepOnly(snapshot.possessions, in: "CachedPossession")
+    keepOnly(snapshot.containers, in: "CachedContainer")
+    keepOnly(snapshot.collections, in: "CachedCollection")
+    guard let links = snapshot.membership else { return }
+    let request = NSFetchRequest<CachedMembership>(entityName: "CachedMembership")
+    for object in (try? context.fetch(request)) ?? []
+    where !links.contains(LibrarySnapshot.link(object.collectionId, object.entityId)) {
+      context.delete(object)
+    }
+  }
+
   // MARK: Applying an op to the cache
 
   static func apply(_ op: LibraryOp, in context: NSManagedObjectContext) {
@@ -1005,7 +1043,18 @@ extension StillLibraryStore {
     let json = LibraryOp.object(op.payload)
     switch op.entity {
     case .possession:
-      upsertPossession(context, id: op.entityId, json: json)
+      var json = json
+      // An edit sends only the metadata keys it changes, so fold them into what is cached.
+      if let changes = json.removeValue(forKey: "metadata") as? [String: Any] {
+        upsertPossession(context, id: op.entityId, json: json)
+        editMetadata(context, possessionId: op.entityId) { metadata in
+          for (key, value) in changes {
+            metadata[key] = value is NSNull ? nil : value
+          }
+        }
+      } else {
+        upsertPossession(context, id: op.entityId, json: json)
+      }
     case .container:
       upsertContainer(context, id: op.entityId, json: json)
     case .collection:
@@ -1015,7 +1064,34 @@ extension StillLibraryStore {
         ensureLink(context, collectionId: collectionId, entityId: op.entityId)
       }
     case .photo:
-      break  // The photo is shown from the local file until the server copy is pulled.
+      // The screens show the file on this device; nothing else on the possession is touched.
+      if let path = json["localPath"] as? String {
+        editMetadata(context, possessionId: op.entityId) { metadata in
+          metadata["localPhoto"] = ["uri": fileURI(path)]
+          metadata.removeValue(forKey: "imageUrl")
+        }
+      }
+    }
+  }
+
+  static func fileURI(_ path: String) -> String {
+    path.hasPrefix("file://") ? path : URL(fileURLWithPath: path).absoluteString
+  }
+
+  static func editMetadata(
+    _ context: NSManagedObjectContext, possessionId: String,
+    _ change: (inout [String: Any]) -> Void
+  ) {
+    guard
+      let row = object(context, "CachedPossession", id: possessionId, as: CachedPossession.self)
+    else { return }
+    var metadata =
+      (try? JSONSerialization.jsonObject(with: Data(row.metadata.utf8))) as? [String: Any] ?? [:]
+    change(&metadata)
+    if let data = try? JSONSerialization.data(withJSONObject: metadata),
+      let text = String(data: data, encoding: .utf8)
+    {
+      row.metadata = text
     }
   }
 
@@ -1034,7 +1110,9 @@ extension StillLibraryStore {
         deleteLink(context, collectionId: collectionId, entityId: op.entityId)
       }
     case .photo:
-      break
+      editMetadata(context, possessionId: op.entityId) { metadata in
+        for key in ["localPhoto", "imageUrl", "serverPhoto"] { metadata.removeValue(forKey: key) }
+      }
     }
   }
 
@@ -1060,7 +1138,7 @@ extension StillLibraryStore {
     if json["sellPriceCents"] != nil { row.sellPriceCents = json.int("sellPriceCents") }
     if json["currencyCode"] != nil { row.currencyCode = json.string("currencyCode") }
     if json["containerId"] != nil { row.containerId = json.string("containerId") }
-    if json["metadata"] != nil { row.metadata = json.text("metadata") }
+    if json["metadata"] != nil { row.metadata = keepingLocalPhoto(row.metadata, in: json) }
     if json["brand"] != nil { row.brand = json.string("brand") }
     if json["model"] != nil { row.model = json.string("model") }
     if json["subCategory"] != nil { row.subCategory = json.string("subCategory") }
@@ -1073,6 +1151,20 @@ extension StillLibraryStore {
     if json["categoryId"] != nil { row.categoryId = json.string("categoryId") }
     if json["retiredDate"] != nil { row.retiredDate = json.string("retiredDate") }
     if json["updatedAt"] != nil { row.updatedAt = json.string("updatedAt") }
+  }
+
+  /// The server's metadata, plus this device's `localPhoto` while it is still the photo:
+  /// not uploaded yet, or the same file the server shows.
+  private static func keepingLocalPhoto(_ cached: String, in json: [String: Any]) -> String {
+    var metadata = json["metadata"] as? [String: Any] ?? [:]
+    let earlier =
+      (try? JSONSerialization.jsonObject(with: Data(cached.utf8))) as? [String: Any]
+    if let local = earlier?["localPhoto"] as? [String: Any] {
+      let serverFile = (metadata["serverPhoto"] as? [String: Any])?["fileId"] as? String
+      let uploaded = local["fileId"] as? String
+      if uploaded == nil || uploaded == serverFile { metadata["localPhoto"] = local }
+    }
+    return ["metadata": metadata].text("metadata")
   }
 
   static func upsertContainer(
@@ -1131,17 +1223,26 @@ private extension Dictionary where Key == String {
 }
 
 private extension CachedPossession {
-  /// The stored metadata text back as an object; corrupt text becomes `{}`. A local
-  /// `imageUrl` whose file is gone (another device, a reinstall) is dropped, so the
-  /// screens fall back to the server photo instead of drawing a broken image.
+  /// The metadata the screens read; corrupt text becomes `{}`. `imageUrl` is the file on
+  /// this device when there is one. Otherwise it is left out whenever the server has a photo,
+  /// so a stale or missing file never hides it.
   var metadataObject: Any {
     guard let data = metadata.data(using: .utf8),
       var object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
     else { return [:] as [String: Any] }
-    if let image = object["imageUrl"] as? String, image.hasPrefix("file://"),
-      let url = URL(string: image), !FileManager.default.fileExists(atPath: url.path)
-    {
-      object.removeValue(forKey: "imageUrl")
+    func onDevice(_ uri: String) -> String? {
+      guard uri.hasPrefix("file://") else { return nil }
+      return LocalPhotoStore.find(uri)?.absoluteString
+    }
+    let local = (object.removeValue(forKey: "localPhoto") as? [String: Any])?["uri"] as? String
+    if let local = local.flatMap(onDevice) {
+      object["imageUrl"] = local
+    } else if let image = object["imageUrl"] as? String {
+      if object["serverPhoto"] != nil {
+        object.removeValue(forKey: "imageUrl")
+      } else if image.hasPrefix("file://") {
+        object["imageUrl"] = onDevice(image)
+      }
     }
     return object
   }

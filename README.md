@@ -7,7 +7,7 @@ into an archived outcome.
 A React Native app with a Swift core (`StillCore`). Sign-in is an email code through the shared
 `HominemAuth` package (same mechanism as Thames); the session stays in the Keychain.
 
-`HominemAuth` is public and MIT-licensed ([charlesponti/HominemAuth](https://github.com/charlesponti/HominemAuth)).
+`HominemAuth` comes from the [hominem-swift](https://github.com/ponti-studios/hominem-swift) package.
 
 ## Run locally
 
@@ -47,8 +47,11 @@ Still stores record truth in Hominem's Postgres, through the Hominem API (`/api/
 
 On the phone: the Keychain session, small view preferences, a Core Data library cache
 (`Application Support/Still/StillLibrary.sqlite` — Hominem stays the source of truth, the cache
-is wipe-and-filled on sync and serves airplane-mode browse), and item photos
-(`Application Support/Still/Photos` — on-device files, file URI in metadata, never uploaded).
+is filled on sync and serves airplane-mode browse), and item photos.
+
+A photo is saved on the phone first (`Application Support/Still/Photos`), shown from there right
+away, and uploaded to Hominem through the outbox. Other devices see the Hominem copy. Photos added
+by builds from before uploads existed stay on that phone until they're picked again.
 
 To load the spreadsheet inventory once, export the "master" and "containers" tabs of the
 possessions sheet, and optionally the shopping sheet, as CSV (`master.csv`, `containers.csv`,

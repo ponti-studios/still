@@ -1,13 +1,13 @@
 {
-  "originHash" : "8a4679398cecf647849827bb3b0244b3e81680ee656f575861eb57e5061fcc0e",
+  "originHash" : "e8509eeaf0c536354cd8355e85181270fd37caed17e5f95505abc35af1251804",
   "pins" : [
     {
-      "identity" : "hominemauth",
+      "identity" : "hominem-swift",
       "kind" : "remoteSourceControl",
-      "location" : "https://github.com/charlesponti/HominemAuth.git",
+      "location" : "https://github.com/ponti-studios/hominem-swift",
       "state" : {
-        "revision" : "a88d00d42cdbbf3400751f52b07bca14288372ea",
-        "version" : "0.2.0"
+        "revision" : "e3a6821967d17c96448c87a61b2b996bd6efdbce",
+        "version" : "0.3.0"
       }
     }
   ],

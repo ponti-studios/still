@@ -42,8 +42,7 @@ public struct LibrarySync: Sendable {
     let encoded = since.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? since
     async let containersData = service.request(
       method: "GET", path: "/api/possessions/containers?since=\(encoded)", body: nil)
-    async let collectionsData = service.request(
-      method: "GET", path: "/api/collections?limit=50&since=\(encoded)", body: nil)
+    async let collectionPages = fetchCollections(since: encoded)
     async let membershipData = service.request(
       method: "GET", path: "/api/collections/membership?since=\(encoded)", body: nil)
     // The managed categories are a nicety, not part of the record set: a server
@@ -53,18 +52,33 @@ public struct LibrarySync: Sendable {
     async let categoriesData = try? service.request(
       method: "GET", path: "/api/possessions/categories", body: nil)
     let possessionPage = try await fetchPossessions(since: encoded)
-    let (containersJson, collectionsJson, membershipJson) = try await (
-      containersData, collectionsData, membershipData)
+    let (containersJson, collections, membershipJson) = try await (
+      containersData, collectionPages, membershipData)
 
     var delta = LibraryDelta(
       possessions: Self.withServerPhotos(possessionPage.rows, images: possessionPage.images),
       containers: try Self.rows(containersJson, key: "containers"),
-      collections: try Self.rows(collectionsJson, key: "collections"),
+      collections: collections.rows,
       membership: try Self.membershipLinks(membershipJson),
       tombstones: possessionPage.tombstones)
     delta.tombstones.append(contentsOf: Self.tombstones(containersJson))
-    delta.tombstones.append(contentsOf: Self.tombstones(collectionsJson))
+    delta.tombstones.append(contentsOf: collections.tombstones)
     delta.tombstones.append(contentsOf: Self.tombstones(membershipJson))
+    // A server that sends no `serverTime` has no delta pull: its answer is the whole list,
+    // so anything it leaves out was deleted.
+    if possessionPage.serverTime == nil, possessionPage.complete {
+      delta.snapshot.possessions = Self.ids(delta.possessions)
+    }
+    if Self.serverTime(containersJson) == nil {
+      delta.snapshot.containers = Self.ids(delta.containers)
+    }
+    if collections.serverTime == nil, collections.complete {
+      delta.snapshot.collections = Self.ids(delta.collections)
+    }
+    if Self.serverTime(membershipJson) == nil {
+      delta.snapshot.membership = Set(
+        delta.membership.map { LibrarySnapshot.link($0.collectionId, $0.entityId) })
+    }
     store.applyDelta(delta)
 
     let categoriesJson = await categoriesData
@@ -73,7 +87,7 @@ public struct LibrarySync: Sendable {
     }
 
     let times = [possessionPage.serverTime, Self.serverTime(containersJson),
-      Self.serverTime(collectionsJson), Self.serverTime(membershipJson)].compactMap { $0 }
+      collections.serverTime, Self.serverTime(membershipJson)].compactMap { $0 }
     return times.min() ?? since
   }
 
@@ -97,7 +111,7 @@ public struct LibrarySync: Sendable {
     since: String
   ) async throws -> (
     rows: [[String: Any]], tombstones: [LibraryTombstone], images: [String: [String: Any]],
-    serverTime: String?
+    serverTime: String?, complete: Bool
   ) {
     var all: [[String: Any]] = []
     var images: [String: [String: Any]] = [:]
@@ -106,6 +120,7 @@ public struct LibrarySync: Sendable {
     var seen = Set<String>()
     var offset = 0
     var limit = 5000
+    var complete = false
     for _ in 0..<25 {
       let data = try await service.request(
         method: "GET", path: "/api/possessions?since=\(since)&limit=\(limit)&offset=\(offset)", body: nil)
@@ -119,11 +134,48 @@ public struct LibrarySync: Sendable {
         all.append(row)
         added += 1
       }
-      if page.count < limit || added == 0 { break }
+      if page.count < limit || added == 0 {
+        // A full page that added nothing means the walk is stuck, not finished.
+        complete = page.count < limit
+        break
+      }
       offset += page.count
       limit = 1000
     }
-    return (all, tombstones, images, times.min())
+    return (all, tombstones, images, times.min(), complete)
+  }
+
+  /// Every collection, following `nextCursor` fifty at a time.
+  private func fetchCollections(
+    since: String
+  ) async throws -> (
+    rows: [[String: Any]], tombstones: [LibraryTombstone], serverTime: String?, complete: Bool
+  ) {
+    var all: [[String: Any]] = []
+    var tombstones: [LibraryTombstone] = []
+    var times: [String] = []
+    var cursor: String?
+    for _ in 0..<25 {
+      var path = "/api/collections?limit=50&since=\(since)"
+      if let cursor { path += "&cursor=\(Self.queryValue(cursor))" }
+      let data = try await service.request(method: "GET", path: path, body: nil)
+      all.append(contentsOf: try Self.rows(data, key: "collections"))
+      tombstones.append(contentsOf: Self.tombstones(data))
+      if let time = Self.serverTime(data) { times.append(time) }
+      cursor = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["nextCursor"]
+        as? String
+      if cursor == nil { break }
+    }
+    return (all, tombstones, times.min(), cursor == nil)
+  }
+
+  private static func queryValue(_ text: String) -> String {
+    let safe = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
+    return text.addingPercentEncoding(withAllowedCharacters: safe) ?? text
+  }
+
+  private static func ids(_ rows: [[String: Any]]) -> Set<String> {
+    Set(rows.compactMap { $0["id"] as? String })
   }
 
   /// The first photo of each possession in a page (lowest `displayOrder`), keyed

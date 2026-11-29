@@ -104,6 +104,13 @@ struct SignInTests {
     #expect(await service.codes == [])
   }
 
+  @Test func aRefusedAddressSaysCheckTheEmail() async {
+    let (account, service) = account()
+    await service.setFailureForTest(.rejected)
+    await account.requestCode(email: "test@lvh")
+    #expect(account.state.problem == .badEmail)
+  }
+
   @Test func verifySignsIn() async {
     let (account, _) = account()
     await account.requestCode(email: "cj@ponti.io")

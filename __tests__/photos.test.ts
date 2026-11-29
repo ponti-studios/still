@@ -82,18 +82,25 @@ describe('item photos', () => {
     expect(fromPossession(possession({ imageUrl: 42 }))).not.toHaveProperty('imageUrl');
   });
 
-  it('sends the photo URI in metadata without clobbering the vendor', () => {
-    expect(toPossessionPayload({ imageUrl: 'file:///stored/x.jpg' })).toEqual({
-      metadata: { imageUrl: 'file:///stored/x.jpg' },
-    });
+  it('keeps a picked photo out of the possession payload (it goes as its own photo op)', () => {
+    expect(toPossessionPayload({ imageUrl: 'file:///stored/x.jpg' })).toEqual({});
     expect(toPossessionPayload({ vendor: 'Ikea', imageUrl: 'file:///stored/x.jpg' })).toEqual({
-      metadata: { vendor: 'Ikea', imageUrl: 'file:///stored/x.jpg' },
+      metadata: { vendor: 'Ikea' },
     });
   });
 
   it('removes the photo when the key is explicitly undefined', () => {
     const patch: { imageUrl?: string } = { imageUrl: undefined };
     expect(toPossessionPayload(patch)).toEqual({ metadata: { imageUrl: null } });
+  });
+
+  it('never writes a server photo URL back into metadata', () => {
+    expect(toPossessionPayload({ imageUrl: 'https://r2/x.jpg?signed=1' })).toEqual({});
+  });
+
+  it('sends an empty vendor so a cleared one is saved', () => {
+    expect(toPossessionPayload({ vendor: '' })).toEqual({ metadata: { vendor: '' } });
+    expect(fromPossession(possession({ vendor: '' })).vendor).toBeUndefined();
   });
 
   it('leaves metadata alone when the photo is untouched', () => {

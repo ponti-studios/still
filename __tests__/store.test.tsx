@@ -223,6 +223,67 @@ describe('useStore', () => {
     expect(mockEnqueue.mock.calls.some(([op]) => op.entity === 'photo')).toBe(false);
   });
 
+  it('swapping only the photo queues just the photo op, no possession update', async () => {
+    const seen = mount();
+    await flush();
+    mockEnqueue.mockClear();
+
+    await ReactTestRenderer.act(async () => {
+      await seen.current?.updateItem('p1', { imageUrl: 'file:///stored/z.jpg' });
+    });
+
+    const ops = mockEnqueue.mock.calls.map(([op]) => op);
+    expect(ops.filter((op) => op.entity === 'possession')).toEqual([]);
+    expect(ops.filter((op) => op.entity === 'photo')).toHaveLength(1);
+  });
+
+  it('queues a server-side removal when the photo is taken off', async () => {
+    mockSync.mockResolvedValue(
+      library({ possessions: [{ ...possession, metadata: { imageUrl: 'file:///stored/x.jpg' } }] }),
+    );
+    const seen = mount();
+    await flush();
+    mockEnqueue.mockClear();
+
+    await ReactTestRenderer.act(async () => {
+      await seen.current?.updateItem('p1', { imageUrl: undefined });
+    });
+
+    expect(mockEnqueue.mock.calls.map(([op]) => op)).toContainEqual({
+      entity: 'photo', kind: 'delete', entityId: 'p1', payload: {},
+    });
+  });
+
+  it('sends a cleared vendor as empty', async () => {
+    mockSync.mockResolvedValue(
+      library({ possessions: [{ ...possession, metadata: { vendor: 'Ikea' } }] }),
+    );
+    const seen = mount();
+    await flush();
+    mockEnqueue.mockClear();
+
+    await ReactTestRenderer.act(async () => {
+      await seen.current?.updateItem('p1', { vendor: undefined });
+    });
+
+    const update = mockEnqueue.mock.calls.map(([op]) => op).find((op) => op.entity === 'possession');
+    expect(update.payload).toEqual({ metadata: { vendor: '' } });
+  });
+
+  it('sends only the fields that changed', async () => {
+    const seen = mount();
+    await flush();
+    mockEnqueue.mockClear();
+    const current = seen.current?.items.find((i) => i.id === 'p1');
+
+    await ReactTestRenderer.act(async () => {
+      await seen.current?.updateItem('p1', { ...current, name: 'Reading Lamp' } as never);
+    });
+
+    const update = mockEnqueue.mock.calls.map(([op]) => op).find((op) => op.entity === 'possession');
+    expect(update.payload).toEqual({ name: 'Reading Lamp' });
+  });
+
   it('queues a delete and clears the photo file', async () => {
     mockSync.mockResolvedValue(
       library({ possessions: [{ ...possession, metadata: { imageUrl: 'file:///stored/x.jpg' } }] }),

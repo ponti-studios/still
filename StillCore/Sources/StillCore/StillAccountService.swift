@@ -193,8 +193,8 @@ extension HominemAuthError {
   }
 }
 
-/// A JSON value decoded without a type, re-encoded for the request. `Bool` is checked before the
-/// numbers because a JSON `true` also bridges to `1`.
+/// A JSON value decoded without a type, re-encoded for the request. Booleans are told apart by
+/// their CoreFoundation type, because Swift happily casts the numbers 0 and 1 to `Bool`.
 struct AnyEncodable: Encodable {
   let value: Any
 
@@ -202,9 +202,14 @@ struct AnyEncodable: Encodable {
     var container = encoder.singleValueContainer()
     switch value {
     case is NSNull: try container.encodeNil()
-    case let value as Bool: try container.encode(value)
-    case let value as Int: try container.encode(value)
-    case let value as Double: try container.encode(value)
+    case let number as NSNumber:
+      if CFGetTypeID(number) == CFBooleanGetTypeID() {
+        try container.encode(number.boolValue)
+      } else if let whole = number as? Int {
+        try container.encode(whole)
+      } else {
+        try container.encode(number.doubleValue)
+      }
     case let value as String: try container.encode(value)
     case let value as [Any]: try container.encode(value.map(AnyEncodable.init(value:)))
     case let value as [String: Any]:

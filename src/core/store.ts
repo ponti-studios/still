@@ -163,13 +163,28 @@ export function useStore() {
     updateItem(id: string, patch: Partial<Item>) {
       const current = state.items.find((i) => i.id === id);
       if (!current) return Promise.resolve();
-      const payload = toPossessionPayload(patch);
+      // Send only what changed: a photo swap or one edited field never re-sends the rest.
+      const changed = Object.fromEntries(
+        Object.entries(patch).filter(([key, value]) => {
+          if (key === 'collectionIds') return true;
+          const before = (current as Record<string, unknown>)[key];
+          return JSON.stringify(before) !== JSON.stringify(value);
+        }),
+      ) as Partial<Item>;
+      // A cleared vendor has to be sent as empty, or the old one stays.
+      const payload = toPossessionPayload(
+        'vendor' in changed ? { ...changed, vendor: changed.vendor ?? '' } : changed,
+      );
       const ops: OutboxOp[] = [];
       if (Object.keys(payload).length) {
         ops.push({ entity: 'possession', kind: 'update', entityId: id, payload });
       }
       if (patch.collectionIds) ops.push(...membershipOps(id, current.collectionIds, patch.collectionIds));
-      if (patch.imageUrl?.startsWith('file://')) ops.push(photoUploadOp(id, patch.imageUrl));
+      if (patch.imageUrl?.startsWith('file://') && patch.imageUrl !== current.imageUrl) {
+        ops.push(photoUploadOp(id, patch.imageUrl));
+      } else if ('imageUrl' in changed && !patch.imageUrl) {
+        ops.push({ entity: 'photo', kind: 'delete', entityId: id, payload: {} });
+      }
       return run(patchItem(id, patch), ops);
     },
     deleteItem: (id: string) => {

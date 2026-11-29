@@ -13,6 +13,20 @@ public protocol StillPhotoStore: Sendable {
 public struct LocalPhotoStore: StillPhotoStore {
   private let directory: URL
 
+  /// The file a stored path points at today, or nil when it's gone. iOS can move an app's
+  /// folder on update, so a path that no longer resolves is looked up by name in `directory`.
+  static func find(_ stored: String, in directory: URL? = nil) -> URL? {
+    let url =
+      stored.hasPrefix("file://") ? URL(string: stored) : URL(fileURLWithPath: stored)
+    guard let url else { return nil }
+    if FileManager.default.fileExists(atPath: url.path) { return url }
+    guard url.deletingLastPathComponent().path.hasSuffix("Still/Photos"),
+      let folder = directory ?? (try? LocalPhotoStore())?.directory
+    else { return nil }
+    let moved = folder.appendingPathComponent(url.lastPathComponent)
+    return FileManager.default.fileExists(atPath: moved.path) ? moved : nil
+  }
+
   public init() throws {
     let base = try FileManager.default.url(
       for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)

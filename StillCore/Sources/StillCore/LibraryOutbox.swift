@@ -65,10 +65,19 @@ public struct LibraryOp: Sendable, Equatable {
   /// The clock for ordering ops and stamping optimistic rows.
   static func now() -> String { ISO8601DateFormatter().string(from: Date()) }
 
-  /// `new` overlays `existing`; a missing key leaves the earlier value alone.
+  /// `new` overlays `existing`; a missing key leaves the earlier value alone. `metadata`
+  /// merges key by key, the way the server applies it.
   static func merge(_ existing: String, _ new: String) -> String {
     var merged = object(existing)
-    for (key, value) in object(new) { merged[key] = value }
+    for (key, value) in object(new) {
+      if key == "metadata", let earlier = merged[key] as? [String: Any],
+        let later = value as? [String: Any]
+      {
+        merged[key] = earlier.merging(later) { _, new in new }
+      } else {
+        merged[key] = value
+      }
+    }
     guard let data = try? JSONSerialization.data(withJSONObject: merged) else { return existing }
     return String(data: data, encoding: .utf8) ?? existing
   }
@@ -94,6 +103,30 @@ public struct LibraryTombstone: Sendable, Equatable {
   }
 }
 
+/// Everything the server holds, for the lists it returned in full. A cached row missing
+/// from one of these was deleted somewhere else. nil means "not the full list".
+public struct LibrarySnapshot {
+  public var possessions: Set<String>?
+  public var containers: Set<String>?
+  public var collections: Set<String>?
+  /// Possession membership links, keyed `collectionId/possessionId`.
+  public var membership: Set<String>?
+
+  public init(
+    possessions: Set<String>? = nil, containers: Set<String>? = nil,
+    collections: Set<String>? = nil, membership: Set<String>? = nil
+  ) {
+    self.possessions = possessions
+    self.containers = containers
+    self.collections = collections
+    self.membership = membership
+  }
+
+  static func link(_ collectionId: String, _ entityId: String) -> String {
+    "\(collectionId)/\(entityId)"
+  }
+}
+
 /// The rows and tombstones a delta pull returned, ready to apply to the cache.
 public struct LibraryDelta {
   public var possessions: [[String: Any]]
@@ -101,6 +134,7 @@ public struct LibraryDelta {
   public var collections: [[String: Any]]
   public var membership: [(collectionId: String, entityId: String)]
   public var tombstones: [LibraryTombstone]
+  public var snapshot = LibrarySnapshot()
 
   public init(
     possessions: [[String: Any]], containers: [[String: Any]], collections: [[String: Any]],
@@ -167,7 +201,9 @@ public struct LibraryOutbox: Sendable {
           // Already gone: a delete is idempotent, and a photo for a possession that no
           // longer exists has nowhere to go.
           store.removeOp(id: op.id)
-        case .rejected:
+        case .rejected, .notFound:
+          // `.notFound` here is an edit to a row that is gone (or a route the server does
+          // not have). Retrying never helps, and it would hold up everything behind it.
           store.removeOp(id: op.id)
           hadRejection = true
           notices.append("A change couldn’t be saved and was undone. Pull to refresh.")
@@ -200,7 +236,7 @@ public struct LibraryOutbox: Sendable {
       _ = try await service.request(
         method: "DELETE", path: "/api/possessions/containers/\(op.entityId)", body: nil)
     case (.collection, .create):
-      return try await createId(path: "/api/collections/upsert", body: op.payload)
+      return try await createCollection(op.payload)
     case (.collection, .update):
       _ = try await service.request(method: "PATCH", path: "/api/collections/\(op.entityId)", body: op.payload)
     case (.collection, .delete):
@@ -220,15 +256,15 @@ public struct LibraryOutbox: Sendable {
       throw StillProblem.other
     case (.photo, .create):
       try await sendPhoto(op)
-    case (.photo, .update), (.photo, .delete):
-      // A newer photo replaces the queued op, and removing one is the cache's business.
+    case (.photo, .delete):
+      try await removePhotos(of: op.entityId, keeping: nil)
+    case (.photo, .update):
+      // A newer photo replaces the queued op; there is nothing to patch.
       throw StillProblem.other
     }
     return nil
   }
 
-  /// Upload → complete → attach. The bytes go straight to storage on a presigned URL, so the
-  /// session cookies never leave for another host.
   /// `metadata.serverPhoto` is a cache of what the server already has; sending it
   /// back would write the signed URL into the possession's own metadata.
   static func withoutServerPhoto(_ payload: String) -> String {
@@ -240,12 +276,15 @@ public struct LibraryOutbox: Sendable {
     return json(object)
   }
 
+  /// Upload → complete → attach. The bytes go straight to storage on a presigned URL, so the
+  /// session cookies never leave for another host.
   private func sendPhoto(_ op: LibraryOp) async throws {
     var payload = LibraryOp.object(op.payload)
     var fileId = payload["fileId"] as? String
     if fileId == nil {
       guard let path = payload["localPath"] as? String,
-        let bytes = try? Data(contentsOf: Self.fileURL(path))
+        let file = LocalPhotoStore.find(path),
+        let bytes = try? Data(contentsOf: file)
       else { return }  // The file is gone from the device, so there is nothing to send.
       let mimetype = payload["mimetype"] as? String ?? "image/jpeg"
       let initBody = Self.json([
@@ -269,18 +308,50 @@ public struct LibraryOutbox: Sendable {
       store.updateOpPayload(id: op.id, payload: Self.json(payload))
     }
     guard let fileId else { return }
-    _ = try await service.request(
+    let attached = try await service.request(
       method: "POST", path: "/api/possessions/\(op.entityId)/images",
       body: Self.json(["fileId": fileId]))
+    if let path = payload["localPath"] as? String {
+      store.markPhotoUploaded(possessionId: op.entityId, localPath: path, fileId: fileId)
+    }
+    // A possession shows one photo, so the new one replaces the rest. Best effort: a
+    // leftover old image is only clutter and the next change cleans it up.
+    if let keep = (try? JSONSerialization.jsonObject(with: attached) as? [String: Any])
+      .flatMap({ $0["image"] as? [String: Any] })?["id"] as? String
+    {
+      try? await removePhotos(of: op.entityId, keeping: keep)
+    }
   }
 
-  private static func fileURL(_ path: String) -> URL {
-    path.hasPrefix("file://") ? (URL(string: path) ?? URL(fileURLWithPath: path)) : URL(fileURLWithPath: path)
+  /// Removes every image on a possession except `keep`.
+  private func removePhotos(of possessionId: String, keeping keep: String?) async throws {
+    let listed = try await service.request(
+      method: "GET", path: "/api/possessions/\(possessionId)/images", body: nil)
+    guard let object = try? JSONSerialization.jsonObject(with: listed) as? [String: Any],
+      let images = object["images"] as? [[String: Any]]
+    else { throw StillProblem.other }
+    for image in images {
+      guard let id = image["id"] as? String, id != keep else { continue }
+      do {
+        _ = try await service.request(
+          method: "DELETE", path: "/api/possessions/\(possessionId)/images/\(id)", body: nil)
+      } catch StillProblem.notFound {}  // Already gone.
+    }
   }
 
   private static func json(_ object: [String: Any]) -> String {
     guard let data = try? JSONSerialization.data(withJSONObject: object) else { return "{}" }
     return String(data: data, encoding: .utf8) ?? "{}"
+  }
+
+  /// Collections have no upsert route, so a create is a plain POST that answers
+  /// `{ "collection": { "id": ... } }`.
+  private func createCollection(_ body: String) async throws -> String {
+    let data = try await service.request(method: "POST", path: "/api/collections", body: body)
+    guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+      let id = (object["collection"] as? [String: Any])?["id"] as? String
+    else { throw StillProblem.other }
+    return id
   }
 
   /// The upsert endpoints answer `{ "id": ..., "created": bool }`.
