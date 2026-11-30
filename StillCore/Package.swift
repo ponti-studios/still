@@ -9,7 +9,7 @@ let package = Package(
     // The Hominem sign-in client (email code, Keychain session), shared with the other apps. Now
     // lives in the hominem-swift monorepo alongside GeoCore, WalksCore, and the other shared packages.
     .package(
-      url: "https://github.com/ponti-studios/hominem-swift", from: "0.1.0"),
+      url: "https://github.com/ponti-studios/hominem-swift", exact: "0.1.0"),
   ],
   targets: [
     .target(
