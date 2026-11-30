@@ -58,6 +58,7 @@ yarn-error.log
 
 # Bundle artifact
 *.jsbundle
+!vendor/ponti-studios-rnkit-*.tgz
 
 # Ruby / CocoaPods
 **/Pods/
