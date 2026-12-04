@@ -9,6 +9,7 @@
     "check:hominem": "node scripts/check-hominem.mjs"
   },
   "dependencies": {
+    "@ponti-studios/ui": "^5.0.0",
     "react": "19.2.3",
     "react-native": "0.87.1",
     "react-native-bottom-tabs": "^1.4.0",

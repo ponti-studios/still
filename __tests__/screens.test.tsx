@@ -139,7 +139,12 @@ describe('screens', () => {
 
   it('renders the sheet and both sign-in steps', () => {
     expect(textOf(<Sheet title="More" onClose={() => undefined}><></></Sheet>)).toContain('More');
-    expect(textOf(<SignIn account={account({})} />)).toContain('Send a code');
+    expect(textOf(<SignIn account={account({})} />)).toContain('Type your email');
+    // The email step sends with an arrow chip, so the words live on its accessibility label.
+    const send = render(<SignIn account={account({})} />).root.findAll(
+      (node) => node.props?.accessibilityLabel === 'Send me a code' && node.props.accessibilityState,
+    );
+    expect(send[0].props.accessibilityState).toEqual({ disabled: true });
     const code = textOf(<SignIn account={account({ step: 'codeSent', pendingEmail: 'cj@ponti.io', problem: 'That code didn’t work.', problemCalm: false })} />);
     expect(code).toContain('cj@ponti.io');
     expect(code).toContain('That code');
@@ -149,11 +154,12 @@ describe('screens', () => {
     const email = render(<SignIn account={account({})} />).root.findByType(TextInput);
     expect(email.props.accessibilityLabel).toBe('Email address');
     expect(email.props.textContentType).toBe('emailAddress');
-    const code = render(
+    const codeStep = render(
       <SignIn account={account({ step: 'codeSent', pendingEmail: 'cj@ponti.io' })} />,
-    ).root.findByType(TextInput);
-    expect(code.props.accessibilityLabel).toBe('Sign-in code');
-    expect(code.props.textContentType).toBe('oneTimeCode');
+    ).root;
+    // The tiles are one accessible control; the input behind them is hidden and only carries autofill.
+    expect(codeStep.findAll((node) => node.props?.accessibilityLabel === 'One-time verification code').length).toBeGreaterThan(0);
+    expect(codeStep.findByType(TextInput).props.textContentType).toBe('oneTimeCode');
   });
 
   it('says why Add item does nothing without a name', async () => {
