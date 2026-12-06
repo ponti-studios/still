@@ -139,8 +139,8 @@ describe('screens', () => {
 
   it('renders the sheet and both sign-in steps', () => {
     expect(textOf(<Sheet title="More" onClose={() => undefined}><></></Sheet>)).toContain('More');
-    expect(textOf(<SignIn account={account({ email: null })} />)).toContain('Sign in with your email');
-    const send = render(<SignIn account={account({})} />).root.findAll((n) => n.props.accessibilityLabel === 'Send a code');
+    expect(textOf(<SignIn account={account({ email: null })} />)).toContain('Sign in');
+    const send = render(<SignIn account={account({})} />).root.findAll((n) => n.props.accessibilityLabel === 'Send me a code');
     expect(send.length).toBeGreaterThan(0);
     const code = textOf(<SignIn account={account({ step: 'codeSent', pendingEmail: 'cj@ponti.io', problem: 'That code didn’t work.', problemCalm: false })} />);
     expect(code).toContain('cj@ponti.io');
@@ -154,8 +154,11 @@ describe('screens', () => {
     const code = render(
       <SignIn account={account({ step: 'codeSent', pendingEmail: 'cj@ponti.io' })} />,
     ).root.findByType(TextInput);
-    expect(code.props.accessibilityLabel).toBe('Sign-in code');
     expect(code.props.textContentType).toBe('oneTimeCode');
+    const labelled = render(
+      <SignIn account={account({ step: 'codeSent', pendingEmail: 'cj@ponti.io' })} />,
+    ).root.findAll((n) => n.props.accessibilityLabel === 'One-time verification code');
+    expect(labelled.length).toBeGreaterThan(0);
   });
 
   it('says why Add item does nothing without a name', async () => {
