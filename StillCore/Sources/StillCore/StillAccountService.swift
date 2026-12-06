@@ -18,6 +18,10 @@ public protocol StillAccountService: Sendable {
   /// (never `/api/auth/...`). The session cookies stay in the Keychain; `body` is JSON text or
   /// nil. Throws `StillProblem`.
   func request(method: String, path: String, body: String?) async throws -> Data
+  /// A presigned `PUT` of raw bytes straight to storage, with the headers the signature covers.
+  /// No session: the URL carries its own
+  /// signature, so the cookies never leave for another host. Throws `StillProblem`.
+  func upload(to url: URL, data: Data, headers: [String: String]) async throws
 }
 
 /// What went wrong, in the words the screen shows. Calm, and never "Error".
@@ -129,6 +133,23 @@ public struct HominemAccountService: StillAccountService {
     } catch { throw Self.problem(error) }
   }
 
+  public func upload(to url: URL, data: Data, headers: [String: String]) async throws {
+    var request = URLRequest(url: url)
+    request.httpMethod = "PUT"
+    for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
+    let response: URLResponse
+    do {
+      (_, response) = try await URLSession.shared.upload(for: request, from: data)
+    } catch { throw StillProblem.noService }
+    guard let status = (response as? HTTPURLResponse)?.statusCode else { throw StillProblem.other }
+    switch status {
+    case 200...299: return
+    // An expired or refused signature is permanent for this URL: roll back, don't retry.
+    case 400...499: throw StillProblem.rejected
+    default: throw StillProblem.noService
+    }
+  }
+
   /// An error that says nothing about whether the session is still good (no connection, a server
   /// problem), so the saved one stays on screen.
   static func keepsSavedSession(_ error: Error) -> Bool {
@@ -172,8 +193,8 @@ extension HominemAuthError {
   }
 }
 
-/// A JSON value decoded without a type, re-encoded for the request. `Bool` is checked before the
-/// numbers because a JSON `true` also bridges to `1`.
+/// A JSON value decoded without a type, re-encoded for the request. Booleans are told apart by
+/// their CoreFoundation type, because Swift happily casts the numbers 0 and 1 to `Bool`.
 struct AnyEncodable: Encodable {
   let value: Any
 
@@ -181,9 +202,14 @@ struct AnyEncodable: Encodable {
     var container = encoder.singleValueContainer()
     switch value {
     case is NSNull: try container.encodeNil()
-    case let value as Bool: try container.encode(value)
-    case let value as Int: try container.encode(value)
-    case let value as Double: try container.encode(value)
+    case let number as NSNumber:
+      if CFGetTypeID(number) == CFBooleanGetTypeID() {
+        try container.encode(number.boolValue)
+      } else if let whole = number as? Int {
+        try container.encode(whole)
+      } else {
+        try container.encode(number.doubleValue)
+      }
     case let value as String: try container.encode(value)
     case let value as [Any]: try container.encode(value.map(AnyEncodable.init(value:)))
     case let value as [String: Any]:

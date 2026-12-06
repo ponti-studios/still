@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
   name: "StillCore",
-  platforms: [.iOS(.v17), .macOS(.v14)],
+  platforms: [.iOS(.v18), .macOS(.v15)],
   products: [.library(name: "StillCore", targets: ["StillCore"])],
   dependencies: [
     // The Hominem sign-in client (email code, Keychain session), shared with the other apps. Now

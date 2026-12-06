@@ -78,9 +78,9 @@ function Gated() {
 
   if (!account.email) {
     return (
-      <SafeAreaView style={[styles.fill, { backgroundColor: colors.bg }]}>
+      <View style={[styles.fill, { backgroundColor: colors.bg }]}>
         <SignIn account={account} />
-      </SafeAreaView>
+      </View>
     );
   }
 

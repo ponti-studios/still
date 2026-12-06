@@ -273,6 +273,8 @@ final class StillBridge: RCTEventEmitter {
       guard let account = self.account else {
         return reject(StillProblem.signedOut.code, StillProblem.signedOut.message, nil)
       }
+      // The flush just drained the outbox (or tried to), so the pending count changed.
+      defer { self.emitStatus() }
       do {
         resolve(try await account.syncLibrary())
       } catch let problem as StillProblem {

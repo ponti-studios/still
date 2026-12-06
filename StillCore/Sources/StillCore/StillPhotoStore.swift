@@ -1,7 +1,8 @@
 import Foundation
 
-/// Item photos live on the device, never on the server: plain files under Application Support.
-/// An item carries only the local file URI; a missing file just shows the emoji fallback.
+/// Item photos are kept on the device as plain files under Application Support, so they show
+/// instantly and offline. The outbox also uploads each one to Hominem; if the local file is ever
+/// gone, the item falls back to the server copy, then to the emoji.
 public protocol StillPhotoStore: Sendable {
   /// Copies a picked photo into Still's own folder. Returns the stored file URL.
   func savePhoto(from source: URL, filename: String) throws -> URL
@@ -11,6 +12,20 @@ public protocol StillPhotoStore: Sendable {
 
 public struct LocalPhotoStore: StillPhotoStore {
   private let directory: URL
+
+  /// The file a stored path points at today, or nil when it's gone. iOS can move an app's
+  /// folder on update, so a path that no longer resolves is looked up by name in `directory`.
+  static func find(_ stored: String, in directory: URL? = nil) -> URL? {
+    let url =
+      stored.hasPrefix("file://") ? URL(string: stored) : URL(fileURLWithPath: stored)
+    guard let url else { return nil }
+    if FileManager.default.fileExists(atPath: url.path) { return url }
+    guard url.deletingLastPathComponent().path.hasSuffix("Still/Photos"),
+      let folder = directory ?? (try? LocalPhotoStore())?.directory
+    else { return nil }
+    let moved = folder.appendingPathComponent(url.lastPathComponent)
+    return FileManager.default.fileExists(atPath: moved.path) ? moved : nil
+  }
 
   public init() throws {
     let base = try FileManager.default.url(

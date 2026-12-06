@@ -50,4 +50,10 @@ Still keeps track of your things: what you own, what you want, and everything in
 ## Known limits
 
 - iPhone only.
+- Photos need a Hominem deploy with the possession image routes.
+- Removing a photo unlinks it, but Hominem keeps the uploaded file.
+- Photos added by builds without uploads stay on that phone until picked again.
+- Hominem's photo links expire after a few minutes, so a photo from another device
+  may need a fresh sync before it loads.
+- A new collection can be duplicated if the connection drops right as it saves.
 - Debug warnings are Debug-only; Release builds do not show them.

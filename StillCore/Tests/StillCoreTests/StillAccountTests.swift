@@ -39,6 +39,10 @@ actor FakeAccountService: StillAccountService {
     return Data(response.utf8)
   }
 
+  func upload(to url: URL, data: Data, headers: [String: String]) async throws {
+    if let failure { throw failure }
+  }
+
   var requests: [(method: String, path: String, body: String?)] = []
   var response = "{}"
 }
@@ -98,6 +102,13 @@ struct SignInTests {
     #expect(account.state.problem == .badEmail)
     #expect(account.state.step == .idle)
     #expect(await service.codes == [])
+  }
+
+  @Test func aRefusedAddressSaysCheckTheEmail() async {
+    let (account, service) = account()
+    await service.setFailureForTest(.rejected)
+    await account.requestCode(email: "test@lvh")
+    #expect(account.state.problem == .badEmail)
   }
 
   @Test func verifySignsIn() async {

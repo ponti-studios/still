@@ -27,7 +27,7 @@ A queued write is a `LibraryOp`:
 | field | meaning |
 |-------|---------|
 | `id` | this op's UUID, for coalescing only |
-| `entity` | `possession` \| `container` \| `collection` \| `membership` |
+| `entity` | `possession` \| `container` \| `collection` \| `membership` \| `photo` |
 | `kind` | `create` \| `update` \| `delete` |
 | `entityId` | the client's own UUID for a create (sent as `externalId`), the server id otherwise |
 | `payload` | the API-shaped request body as JSON text |
@@ -48,17 +48,22 @@ always go first so its server id can be filled into the ops that follow.
    never-sent create cancels the op and its cached row. A burst of edits to one
    row stays one request.
 3. **Flush.** `syncLibrary` runs the flush first. Ops go in order:
-   - create → `POST .../upsert` with the client id as `externalId` (idempotent);
+   - create → `POST .../upsert` with the client id as `externalId` (idempotent),
+     except collections, which are a plain `POST /api/collections`;
    - update → `PATCH .../{id}`; delete → `DELETE .../{id}`;
-   - membership → `POST|DELETE /collections/{id}/items` (idempotent on the server).
+   - membership → `POST|DELETE /collections/{id}/items` (idempotent on the server);
+   - photo create → upload the file, then attach it to the possession and drop the
+     older images; photo delete → delete every image on the possession.
 4. **Server id.** A create's response carries the real id. The optimistic row
    and every later op that referred to the client id are remapped in one save,
    so a crash cannot leave a half-remapped outbox.
 5. **Pull the delta.** Only after a successful flush does the store pull
    `?since=<cursor>`, apply the changed rows and tombstones, then advance the
-   cursor to the earliest `serverTime` seen. Pending ops are re-applied on top,
-   so a pull never hides an unconfirmed edit.
-6. **Rejection.** A 4xx that is not a missing row drops that one op, records a
+   cursor to the earliest `serverTime` seen. A response with no `serverTime` is
+   the server's whole list (that's Hominem today), so cached rows it leaves out
+   are removed. Lists cut short by paging remove nothing. Pending ops are
+   re-applied on top, so a pull never hides an unconfirmed edit.
+6. **Rejection.** A 4xx (a missing row included) drops that one op, records a
    notice for the screen, and forces the next pull to be a full one so the
    server's row wins again. The edit is not silently lost and it does not retry
    forever.
@@ -82,14 +87,22 @@ directly with an MCP token.
 
 ## Idempotency
 
-Re-sending an op must not duplicate a row. Possessions, containers and
-collections all accept a client `externalId` on an upsert (`POST .../upsert`),
-and membership add/remove are naturally idempotent on the server. A repeated
-flush therefore updates the same row instead of creating a second one. A
-`DELETE` that finds nothing (404) counts as success.
+Re-sending an op must not duplicate a row. Possessions and containers accept a
+client `externalId` on an upsert (`POST .../upsert`), and membership add/remove
+are naturally idempotent on the server, so a repeated flush updates the same row.
+Collections have no upsert route: if the server saves a new collection but the
+reply is lost, the retry makes a second one. A `DELETE` that finds nothing (404)
+counts as success.
+
+## Photos
+
+The cache keeps this device's file in `metadata.localPhoto` and never sends it to
+the server. The screens get it as `imageUrl` while it is still the photo: not
+uploaded yet, or the same file Hominem shows. Otherwise they get Hominem's signed
+URL.
 
 ## What is not here
 
 Last-write-wins is honest and version-less: no etags, no 409, no field-level
 merge. Concurrent edits to the same row resolve by arrival order at the server.
-Tombstone pruning and photo-manifest sync are later tasks.
+Tombstone pruning on the server is a later task.

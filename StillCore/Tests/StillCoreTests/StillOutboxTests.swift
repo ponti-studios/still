@@ -25,11 +25,17 @@ private actor FakeOutboxService: StillAccountService {
   func request(method: String, path: String, body: String?) async throws -> Data {
     calls.append(Call(method: method, path: path, body: body))
     if let failure = failures[path] { throw failure }
-    return Data((responses[path] ?? "{}").utf8)
+    let bare = String(path.prefix { $0 != "?" })
+    return Data((responses["\(method) \(path)"] ?? responses[path] ?? responses[bare] ?? "{}").utf8)
+  }
+
+  func upload(to url: URL, data: Data, headers: [String: String]) async throws {
+    calls.append(Call(method: "PUT", path: url.absoluteString, body: "\(data.count) bytes"))
+    if let failure = failures[url.absoluteString] { throw failure }
   }
 
   func setResponse(_ path: String, _ json: String) { responses[path] = json }
-  func setFailure(_ path: String, _ problem: StillProblem) { failures[path] = problem }
+  func setFailure(_ path: String, _ problem: StillProblem?) { failures[path] = problem }
   func takeCalls() -> [Call] {
     defer { calls = [] }
     return calls
@@ -57,6 +63,20 @@ private func membershipOp(collectionId: String, entityId: String, kind: LibraryO
   LibraryOp(
     id: UUID().uuidString, entity: .membership, kind: kind, entityId: entityId,
     payload: #"{"collectionId":"\#(collectionId)"}"#, createdAt: LibraryOp.now())
+}
+
+private func photoOp(id: String, path: String, fileId: String? = nil) -> LibraryOp {
+  let extra = fileId.map { #","fileId":"\#($0)""# } ?? ""
+  return LibraryOp(
+    id: UUID().uuidString, entity: .photo, kind: .create, entityId: id,
+    payload: #"{"localPath":"\#(path)","mimetype":"image/jpeg","name":"lamp.jpg"\#(extra)}"#,
+    createdAt: LibraryOp.now())
+}
+
+private func tempPhoto() throws -> String {
+  let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).jpg")
+  try Data([0xFF, 0xD8, 0xFF, 0xD9]).write(to: url)
+  return url.path
 }
 
 @Suite struct StillOutboxTests {
@@ -107,6 +127,15 @@ private func membershipOp(collectionId: String, entityId: String, kind: LibraryO
     #expect(ops.first?.entity == .possession)
     #expect(ops.first?.kind == .create)
     #expect(ops.last?.entity == .membership)
+  }
+
+  @Test func serverPhotoCacheNeverGoesBackToTheServer() {
+    let payload = #"{"name":"Lamp","metadata":{"vendor":"Ikea","serverPhoto":{"url":"https://x/a.jpg","fileId":"f1"}}}"#
+    let stripped = LibraryOutbox.withoutServerPhoto(payload)
+    #expect(!stripped.contains("serverPhoto"))
+    #expect(stripped.contains("Ikea"))
+    let plain = #"{"name":"Lamp"}"#
+    #expect(LibraryOutbox.withoutServerPhoto(plain) == plain)
   }
 
   @Test func flushSendsAnIdempotentCreateAndRenamesTheRow() async throws {
@@ -228,5 +257,292 @@ private func membershipOp(collectionId: String, entityId: String, kind: LibraryO
     store.reapplyPendingOps()
 
     #expect(rows(store.readPayload(), "possessions").first?["name"] as? String == "Desk Lamp")
+  }
+
+  @Test func photoUploadsCompletesThenAttaches() async throws {
+    let service = FakeOutboxService()
+    await service.setResponse(
+      "/api/files/uploads",
+      #"{"id":"file-1","method":"PUT","uploadUrl":"https://r2.example/put","headers":{"Content-Type":"image/jpeg"}}"#)
+    let store = StillLibraryStore(inMemory: true)
+    store.enqueue(photoOp(id: "p1", path: try tempPhoto()))
+
+    let outcome = try await LibraryOutbox(service: service, store: store).flush()
+
+    #expect(outcome == .done(LibraryOutbox.Summary(notices: [], hadRejection: false)))
+    #expect(store.pendingOps().isEmpty)
+    let calls = await service.takeCalls().map { "\($0.method) \($0.path)" }
+    #expect(
+      calls == [
+        "POST /api/files/uploads", "PUT https://r2.example/put",
+        "POST /api/files/uploads/file-1/complete", "POST /api/possessions/p1/images",
+      ])
+  }
+
+  @Test func aNewPhotoReplacesTheOldOneWithoutTouchingThePossession() async throws {
+    let service = FakeOutboxService()
+    await service.setResponse(
+      "/api/files/uploads",
+      #"{"id":"file-2","method":"PUT","uploadUrl":"https://r2.example/put","headers":{"Content-Type":"image/jpeg"}}"#)
+    await service.setResponse(
+      "/api/possessions/p1/images",
+      #"{"image":{"id":"new"},"images":[{"id":"old"},{"id":"new"}]}"#)
+    let store = StillLibraryStore(inMemory: true)
+    store.enqueue(photoOp(id: "p1", path: try tempPhoto()))
+
+    _ = try await LibraryOutbox(service: service, store: store).flush()
+
+    let calls = await service.takeCalls().map { "\($0.method) \($0.path)" }
+    #expect(calls.contains("DELETE /api/possessions/p1/images/old"))
+    #expect(!calls.contains("DELETE /api/possessions/p1/images/new"))
+    #expect(!calls.contains { $0.contains("PATCH") || $0.contains("upsert") })
+  }
+
+  @Test func photoRetryAfterAFailedAttachSkipsTheUpload() async throws {
+    let service = FakeOutboxService()
+    await service.setResponse(
+      "/api/files/uploads",
+      #"{"id":"file-1","uploadUrl":"https://r2.example/put","headers":{}}"#)
+    await service.setFailure("/api/possessions/p1/images", .noService)
+    let store = StillLibraryStore(inMemory: true)
+    store.enqueue(photoOp(id: "p1", path: try tempPhoto()))
+    let outbox = LibraryOutbox(service: service, store: store)
+
+    #expect(try await outbox.flush() == .offline)
+    #expect(store.pendingOps().first?.payload.contains("file-1") == true)
+    _ = await service.takeCalls()
+    await service.setFailure("/api/possessions/p1/images", nil)
+
+    _ = try await outbox.flush()
+
+    let calls = await service.takeCalls().map { "\($0.method) \($0.path)" }
+    #expect(calls == ["POST /api/possessions/p1/images"])
+    #expect(store.pendingOps().isEmpty)
+  }
+
+  @Test func photoWhoseFileIsGoneIsDroppedQuietly() async throws {
+    let service = FakeOutboxService()
+    let store = StillLibraryStore(inMemory: true)
+    store.enqueue(photoOp(id: "p1", path: "/nonexistent/lamp.jpg"))
+
+    let outcome = try await LibraryOutbox(service: service, store: store).flush()
+
+    #expect(outcome == .done(LibraryOutbox.Summary(notices: [], hadRejection: false)))
+    #expect(store.pendingOps().isEmpty)
+    #expect(await service.takeCalls().isEmpty)
+  }
+
+  @Test func photoForAGonePossessionIsDropped() async throws {
+    let service = FakeOutboxService()
+    await service.setResponse(
+      "/api/files/uploads", #"{"id":"file-1","uploadUrl":"https://r2.example/put","headers":{}}"#)
+    await service.setFailure("/api/possessions/p1/images", .notFound)
+    let store = StillLibraryStore(inMemory: true)
+    store.enqueue(photoOp(id: "p1", path: try tempPhoto()))
+
+    let outcome = try await LibraryOutbox(service: service, store: store).flush()
+
+    #expect(outcome == .done(LibraryOutbox.Summary(notices: [], hadRejection: false)))
+    #expect(store.pendingOps().isEmpty)
+  }
+
+  @Test func photoFollowsTheServerIdOfItsPossession() async throws {
+    let service = FakeOutboxService()
+    await service.setResponse("/api/possessions/upsert", #"{"id":"server-1","created":true}"#)
+    await service.setResponse(
+      "/api/files/uploads", #"{"id":"file-1","uploadUrl":"https://r2.example/put","headers":{}}"#)
+    let store = StillLibraryStore(inMemory: true)
+    store.enqueue(possessionCreate(id: "client-1", name: "Lamp"))
+    store.enqueue(photoOp(id: "client-1", path: try tempPhoto()))
+
+    _ = try await LibraryOutbox(service: service, store: store).flush()
+
+    let calls = await service.takeCalls().map { $0.path }
+    #expect(calls.last == "/api/possessions/server-1/images")
+  }
+
+  // MARK: Collections and stuck changes
+
+  @Test func aNewCollectionIsAPlainPost() async throws {
+    let service = FakeOutboxService()
+    await service.setResponse("/api/collections", #"{"collection":{"id":"server-c"}}"#)
+    let store = StillLibraryStore(inMemory: true)
+    store.enqueue(
+      LibraryOp(
+        id: UUID().uuidString, entity: .collection, kind: .create, entityId: "client-c",
+        payload: #"{"name":"Trip","externalId":"client-c"}"#, createdAt: LibraryOp.now()))
+    store.enqueue(membershipOp(collectionId: "client-c", entityId: "p1", kind: .create))
+
+    _ = try await LibraryOutbox(service: service, store: store).flush()
+
+    let calls = await service.takeCalls().map { "\($0.method) \($0.path)" }
+    #expect(calls == ["POST /api/collections", "POST /api/collections/server-c/items"])
+    #expect(store.pendingOps().isEmpty)
+  }
+
+  @Test func anEditOfAMissingRowDoesNotBlockTheQueue() async throws {
+    let service = FakeOutboxService()
+    await service.setFailure("/api/possessions/gone", .notFound)
+    await service.setResponse("/api/possessions/upsert", #"{"id":"server-1"}"#)
+    let store = StillLibraryStore(inMemory: true)
+    store.enqueue(possessionUpdate(id: "gone", name: "Ghost"))
+    store.enqueue(possessionCreate(id: "client-1", name: "Lamp"))
+
+    let outcome = try await LibraryOutbox(service: service, store: store).flush()
+
+    guard case .done(let summary) = outcome else {
+      Issue.record("expected a completed flush")
+      return
+    }
+    #expect(summary.hadRejection)
+    #expect(store.pendingOps().isEmpty)
+  }
+
+  // MARK: What disappeared elsewhere
+
+  private static let emptyServer = [
+    "/api/possessions": #"{"possessions":[],"images":{}}"#,
+    "/api/possessions/containers": #"{"containers":[]}"#,
+    "/api/collections": #"{"collections":[],"nextCursor":null}"#,
+    "/api/collections/membership": #"{"membership":[]}"#,
+  ]
+
+  private func seeded() -> StillLibraryStore {
+    let store = StillLibraryStore(inMemory: true)
+    store.replaceAll(
+      possessions: [
+        ["id": "p1", "name": "Lamp", "metadata": [:] as [String: Any],
+         "createdAt": "2025-01-10T00:00:00Z"]
+      ],
+      containers: [["id": "b1", "name": "Box"]],
+      collections: [["id": "c1", "name": "Trip"]], membership: [("c1", "p1")])
+    return store
+  }
+
+  @Test func rowsDeletedElsewhereLeaveTheCache() async throws {
+    let service = FakeOutboxService()
+    for (path, json) in Self.emptyServer { await service.setResponse(path, json) }
+    let store = seeded()
+
+    _ = try await LibrarySync(service: service, store: store).sync()
+
+    let payload = store.readPayload()
+    #expect(rows(payload, "possessions").isEmpty)
+    #expect(rows(payload, "containers").isEmpty)
+    #expect(rows(payload, "collections").isEmpty)
+    #expect((payload["membership"] as? [String: [String]])?.isEmpty == true)
+  }
+
+  @Test func aServerWithDeltasKeepsWhatItDoesNotMention() async throws {
+    let service = FakeOutboxService()
+    let time = #","serverTime":"2026-01-01T00:00:00Z"}"#
+    for (path, json) in Self.emptyServer {
+      await service.setResponse(path, String(json.dropLast()) + time)
+    }
+    let store = seeded()
+
+    _ = try await LibrarySync(service: service, store: store).sync()
+
+    #expect(rows(store.readPayload(), "possessions").count == 1)
+    #expect(rows(store.readPayload(), "collections").count == 1)
+  }
+
+  @Test func collectionsPastTheFirstPageSurvive() async throws {
+    let service = FakeOutboxService()
+    for (path, json) in Self.emptyServer { await service.setResponse(path, json) }
+    await service.setResponse(
+      "/api/collections", #"{"collections":[{"id":"c2","name":"New"}],"nextCursor":"a+b="}"#)
+    await service.setResponse(
+      "GET /api/collections?limit=50&since=1970-01-01T00:00:00Z&cursor=a%2Bb%3D",
+      #"{"collections":[{"id":"c1","name":"Trip"}],"nextCursor":null}"#)
+    let store = seeded()
+
+    _ = try await LibrarySync(service: service, store: store).sync()
+
+    #expect(rows(store.readPayload(), "collections").count == 2)
+  }
+
+  // MARK: Photos on the device and on the server
+
+  private func photo(_ store: StillLibraryStore) -> String? {
+    let metadata = rows(store.readPayload(), "possessions").first?["metadata"] as? [String: Any]
+    return metadata?["imageUrl"] as? String
+  }
+
+  private func pulled(_ metadata: [String: Any]) -> LibraryDelta {
+    LibraryDelta(
+      possessions: [
+        ["id": "p1", "name": "Lamp", "metadata": metadata, "createdAt": "2025-01-10T00:00:00Z"]
+      ],
+      containers: [], collections: [], membership: [], tombstones: [])
+  }
+
+  @Test func theLocalPhotoSurvivesAPullUntilTheServerShowsAnother() async throws {
+    let service = FakeOutboxService()
+    await service.setResponse(
+      "/api/files/uploads", #"{"id":"file-1","uploadUrl":"https://r2.example/put","headers":{}}"#)
+    let store = seeded()
+    let path = try tempPhoto()
+    let uri = URL(fileURLWithPath: path).absoluteString
+    store.enqueue(photoOp(id: "p1", path: path))
+    #expect(photo(store) == uri)
+    _ = try await LibraryOutbox(service: service, store: store).flush()
+
+    store.applyDelta(pulled(["serverPhoto": ["url": "https://r2/1", "fileId": "file-1"]]))
+    #expect(photo(store) == uri)
+
+    store.applyDelta(pulled(["serverPhoto": ["url": "https://r2/2", "fileId": "file-2"]]))
+    #expect(photo(store) == nil)
+  }
+
+  @Test func aPartialEditKeepsTheRestOfTheMetadata() throws {
+    let store = seeded()
+    let path = try tempPhoto()
+    store.applyDelta(pulled(["vendor": "Ikea", "colour": "red"]))
+    store.enqueue(photoOp(id: "p1", path: path))
+
+    store.enqueue(
+      LibraryOp(
+        id: UUID().uuidString, entity: .possession, kind: .update, entityId: "p1",
+        payload: #"{"metadata":{"vendor":"Habitat"}}"#, createdAt: LibraryOp.now()))
+
+    let metadata = rows(store.readPayload(), "possessions").first?["metadata"] as? [String: Any]
+    #expect(metadata?["vendor"] as? String == "Habitat")
+    #expect(metadata?["colour"] as? String == "red")
+    #expect(metadata?["imageUrl"] as? String == URL(fileURLWithPath: path).absoluteString)
+    #expect(metadata?["localPhoto"] == nil)
+  }
+
+  @Test func twoQueuedMetadataEditsBothReachTheServer() {
+    let merged = LibraryOp.merge(
+      #"{"metadata":{"imageUrl":null}}"#, #"{"metadata":{"vendor":"Ikea"}}"#)
+    #expect(merged.contains("imageUrl"))
+    #expect(merged.contains("Ikea"))
+  }
+
+  @Test func removingAPhotoDeletesItOnTheServer() async throws {
+    let service = FakeOutboxService()
+    await service.setResponse(
+      "/api/possessions/p1/images", #"{"images":[{"id":"i1"},{"id":"i2"}]}"#)
+    let store = seeded()
+    store.applyDelta(pulled(["serverPhoto": ["url": "https://r2/1", "fileId": "file-1"]]))
+    // A photo still waiting to upload must not swallow the removal.
+    store.enqueue(photoOp(id: "p1", path: try tempPhoto()))
+    store.enqueue(
+      LibraryOp(
+        id: UUID().uuidString, entity: .photo, kind: .delete, entityId: "p1", payload: "{}",
+        createdAt: LibraryOp.now()))
+    let metadata = rows(store.readPayload(), "possessions").first?["metadata"] as? [String: Any]
+    #expect(metadata?.isEmpty == true)
+
+    _ = try await LibraryOutbox(service: service, store: store).flush()
+
+    let calls = await service.takeCalls().map { "\($0.method) \($0.path)" }
+    #expect(
+      calls == [
+        "GET /api/possessions/p1/images", "DELETE /api/possessions/p1/images/i1",
+        "DELETE /api/possessions/p1/images/i2",
+      ])
+    #expect(store.pendingOps().isEmpty)
   }
 }
